@@ -3,6 +3,7 @@ import discord
 import aiosqlite
 import asyncio
 import logging
+import re
 from exceptions import DatabaseError, RequestError
 from pathlib import Path
 
@@ -105,6 +106,9 @@ problems = None
 problem_dict = None
 initialized = False
 
+def is_div3_or4_contest(name):
+    return re.search(r"\bdiv(?:ision)?\.?\s*[34]\b", name or "", re.IGNORECASE) is not None
+
 async def get_problems(egg):
     global problems
     global problem_dict
@@ -113,8 +117,17 @@ async def get_problems(egg):
     logger.info("Got problems.")
     if response_data["status"] != "OK":
         return
-    problems = response_data["result"]["problems"]
-    problems = [obj for obj in problems if "rating" in obj and not "*special" in obj["tags"]]
+    contests_data = await egg.codeforces("contest.list", {"gym": "false"})
+    if contests_data["status"] != "OK":
+        return
+    excluded_contests = {
+        contest["id"] for contest in contests_data["result"]
+        if is_div3_or4_contest(contest.get("name"))
+    }
+    problems = [
+        obj for obj in response_data["result"]["problems"]
+        if "rating" in obj and not "*special" in obj["tags"] and obj.get("contestId") not in excluded_contests
+    ]
     problem_dict = {}
     for problem in problems:
         problem_dict[str(problem["contestId"]) + problem["index"]] = problem

@@ -5,6 +5,9 @@ So I decided to write a Discord bot with similar functionality: my hope is that 
 Credit (and thanks!) to [phattd15](https://github.com/phattd15)/[polarity-ac](https://github.com/polarity-ac) for the original idea!
 
 ## Usage
+Problems from Div. 3 and Div. 4 contests are omitted when this copy refreshes
+its problem list, so they cannot be suggested or selected for challenges.
+
 The following commands are available to you:
 
 - **=challenge [problem (i.e. 1000A)] [length in minutes (40/60/80)] [participants other than you (i.e. @eggag32 @eggag33)]**

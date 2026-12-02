@@ -1,6 +1,7 @@
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import { Catalog, sample, sampleRecentProblems } from "../src/catalog";
+import { isDiv3Or4ContestName } from "../src/contests";
 import { ratingChart } from "../src/chart";
 import { COMMANDS } from "../src/command-schema";
 import { ratingChanges } from "../src/rating";
@@ -65,6 +66,22 @@ it("keeps Russian-only problem titles out of the catalog", async () => {
   const catalog = new Catalog(env.ASSETS);
   const buckets = await Promise.all(Array.from({ length: 28 }, (_, index) => catalog.bucket(800 + index * 100)));
   expect(buckets.flat().every((problem) => !/\p{Script=Cyrillic}/u.test(problem.name))).toBe(true);
+});
+
+it("recognizes Div. 3 and Div. 4 contest names without matching other divisions", () => {
+  expect(isDiv3Or4ContestName("Codeforces Round 1013 (Div. 3)")).toBe(true);
+  expect(isDiv3Or4ContestName("Codeforces Round 971 (Div. 4)")).toBe(true);
+  expect(isDiv3Or4ContestName("Codeforces Round 1000 (div3)")).toBe(true);
+  expect(isDiv3Or4ContestName("Codeforces Round 1000 (Div. 1 + Div. 2)")).toBe(false);
+  expect(isDiv3Or4ContestName("Codeforces Round 1000 (Div. 2)")).toBe(false);
+  expect(isDiv3Or4ContestName("Codeforces Round 1000 (Div. 34)")).toBe(false);
+  expect(isDiv3Or4ContestName(undefined)).toBe(false);
+});
+
+it("keeps Div. 3 and Div. 4 problems out of the catalog", async () => {
+  const catalog = new Catalog(env.ASSETS);
+  await expect(catalog.problem("2091G")).rejects.toThrow("not in the catalog");
+  await expect(catalog.problem("2009G3")).rejects.toThrow("not in the catalog");
 });
 
 it("samples small suggestion pools without duplicates or mutating the source", () => {

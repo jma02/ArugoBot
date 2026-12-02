@@ -1,5 +1,6 @@
 import { mkdir, rename, writeFile } from "node:fs/promises";
 import { fileURLToPath, URL } from "node:url";
+import { isDiv3Or4ContestName } from "../src/contests.ts";
 import type { Problem } from "../src/types.ts";
 
 interface CFProblem {
@@ -27,12 +28,12 @@ const contestsResponse = await fetch("https://codeforces.com/api/contest.list?gy
 if (!contestsResponse.ok) throw new Error(`Codeforces returned HTTP ${contestsResponse.status}; existing catalog was kept.`);
 const contests = await contestsResponse.json() as {
   status: string;
-  result?: { id: number; startTimeSeconds?: number }[];
+  result?: { id: number; name?: string; startTimeSeconds?: number }[];
 };
 if (contests.status !== "OK" || !Array.isArray(contests.result)) {
   throw new Error("Codeforces returned an invalid contest list; existing catalog was kept.");
 }
-const contestStarts = new Map(contests.result.map((contest) => [contest.id, contest.startTimeSeconds]));
+const contestsById = new Map(contests.result.map((contest) => [contest.id, contest]));
 const buckets: Record<string, Problem[]> = {};
 for (let rating = 800; rating <= 3500; rating += 100) buckets[rating] = [];
 const index: Record<string, number> = {};
@@ -40,11 +41,11 @@ for (const problem of data.result.problems) {
   if (!problem.contestId || !problem.rating || !buckets[problem.rating] || problem.tags.includes("*special")) continue;
   // Some problems still have Russian titles when Codeforces is asked for English.
   if (/\p{Script=Cyrillic}/u.test(problem.name)) continue;
-  const contestStartTimeSeconds = contestStarts.get(problem.contestId);
-  if (!contestStartTimeSeconds) continue;
+  const contest = contestsById.get(problem.contestId);
+  if (!contest?.startTimeSeconds || isDiv3Or4ContestName(contest.name)) continue;
   const id = `${problem.contestId}${problem.index}`;
   buckets[problem.rating]!.push({
-    id, contestId: problem.contestId, contestStartTimeSeconds, index: problem.index,
+    id, contestId: problem.contestId, contestStartTimeSeconds: contest.startTimeSeconds, index: problem.index,
     name: problem.name, rating: problem.rating,
   });
   index[id] = problem.rating;

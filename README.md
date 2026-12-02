@@ -25,7 +25,8 @@ to favor the newest eligible contest. A Gaussian-shaped weight peaks there with
 a 1.5-year standard deviation. Older eligible problems still have a nonzero
 chance.
 Problem titles and linked Codeforces statements are requested in English.
-Problems without English titles are omitted from the selectable catalog.
+Problems without English titles and problems from Div. 3 or Div. 4 contests are
+omitted from the catalog.
 
 New users start at **1500**. Challenges last **40, 60, 80, 100, or 120 minutes**.
 Everyone has 30 seconds to confirm with the **Ready** button. Players can give
@@ -274,8 +275,9 @@ References: [Workers limits](https://developers.cloudflare.com/workers/platform/
 
 ## Refreshing the problem catalog
 
-The checked-in catalog contains rated, non-special Codeforces problems, split
-into small files by rating. To fetch new problems:
+The checked-in catalog contains rated, non-special Codeforces problems outside
+Div. 3 and Div. 4 contests, split into small files by rating. To fetch new
+problems:
 
 ```bash
 npm run refresh:problems
@@ -346,8 +348,8 @@ results can still be recorded and viewed with `/history`.
 - There are no background chat readers, Gateway presence updates, or member-list caches.
 - This version starts with a new D1 database. Existing Python SQLite data is not
   imported automatically.
-- The original Python implementation and its deployment notes are preserved in
-  [`legacy/python`](legacy/python/).
+- The legacy Python implementation based on the original and its deployment notes
+  are in [`legacy/python`](legacy/python/).
 
 Original ArugoBot: **eggag32**. Original Arugo idea: **phattd15 / polarity-ac**.
 Distributed under the original [MIT license](LICENSE).
