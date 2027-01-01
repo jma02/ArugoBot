@@ -1,6 +1,6 @@
 import { mkdir, rename, writeFile } from "node:fs/promises";
 import { fileURLToPath, URL } from "node:url";
-import { isDiv3Or4ContestName } from "../src/contests.ts";
+import { buildRoundCatalog, isDiv3Or4ContestName, type CFContest } from "../src/contests.ts";
 import type { Problem } from "../src/types.ts";
 
 interface CFProblem {
@@ -26,10 +26,7 @@ const contestsResponse = await fetch("https://codeforces.com/api/contest.list?gy
   signal: AbortSignal.timeout(30_000),
 });
 if (!contestsResponse.ok) throw new Error(`Codeforces returned HTTP ${contestsResponse.status}; existing catalog was kept.`);
-const contests = await contestsResponse.json() as {
-  status: string;
-  result?: { id: number; name?: string; startTimeSeconds?: number }[];
-};
+const contests = await contestsResponse.json() as { status: string; result?: CFContest[] };
 if (contests.status !== "OK" || !Array.isArray(contests.result)) {
   throw new Error("Codeforces returned an invalid contest list; existing catalog was kept.");
 }
@@ -51,12 +48,16 @@ for (const problem of data.result.problems) {
   index[id] = problem.rating;
 }
 if (Object.keys(index).length < 1000) throw new Error("Problem set was unexpectedly small; existing catalog was kept.");
+const rounds = buildRoundCatalog(contests.result, data.result.problems, index);
+if (rounds.length < 100) throw new Error("Round list was unexpectedly small; existing catalog was kept.");
 await mkdir(directory, { recursive: true });
 for (const [rating, problems] of Object.entries(buckets)) {
   const path = `${directory}${rating}.json`;
   await writeFile(`${path}.tmp`, JSON.stringify(problems) + "\n");
   await rename(`${path}.tmp`, path);
 }
+await writeFile(`${directory}rounds.json.tmp`, JSON.stringify(rounds) + "\n");
+await rename(`${directory}rounds.json.tmp`, `${directory}rounds.json`);
 const manifest = {
   updatedAt: new Date().toISOString(),
   ratings: Object.fromEntries(Object.entries(buckets).map(([rating, problems]) => [rating, problems.length])),
@@ -64,4 +65,4 @@ const manifest = {
 };
 await writeFile(`${directory}manifest.json.tmp`, JSON.stringify(manifest) + "\n");
 await rename(`${directory}manifest.json.tmp`, `${directory}manifest.json`);
-console.log(`Updated ${Object.keys(index).length} rated problems in ${Object.keys(buckets).length} buckets.`);
+console.log(`Updated ${Object.keys(index).length} rated problems in ${Object.keys(buckets).length} buckets and ${rounds.length} virtual rounds.`);

@@ -1,11 +1,12 @@
 import { Codeforces, CodeforcesError, submissionProblem } from "./codeforces";
 import { challenge, participants, sql } from "./database";
 import { Discord, DiscordError } from "./discord";
-import { DURATIONS, ratingChanges } from "./rating";
+import { BASE_MINUTES, DURATIONS, ratingChanges, roundRatingChange } from "./rating";
 import {
   UserError, errorMessage, escapeMarkdown, problemParts, problemUrl,
-  type Challenge, type Message, type Outcome, type Participant, type Problem, type UserRow,
+  type Challenge, type Message, type Outcome, type Participant, type Problem, type UserRow, type VirtualRound,
 } from "./types";
+import { checkRound, roundKey, roundOf, solvesOf, virtualMessage } from "./virtual";
 
 const MINUTE = 60_000;
 
@@ -17,23 +18,45 @@ export async function createChallenge(
   if (!users.length || users.length > 5 || new Set(users.map((entry) => entry.user_id)).size !== users.length) {
     throw new UserError("A challenge needs one to five different participants.");
   }
+  return createSession(db, discord, guildId, channelId, creatorId, { ...problem, minutes }, users);
+}
+
+export async function createVirtualRound(
+  db: D1Database, discord: Discord, channelId: string, player: UserRow, round: VirtualRound,
+): Promise<Challenge> {
+  const ratings = Object.values(round.ratings);
+  return createSession(db, discord, player.guild_id, channelId, player.user_id, {
+    id: roundKey(round.contestId), name: round.name,
+    rating: Math.round(ratings.reduce((sum, value) => sum + value, 0) / ratings.length),
+    minutes: BASE_MINUTES, round,
+  }, [player]);
+}
+
+async function createSession(
+  db: D1Database, discord: Discord, guildId: string, channelId: string, creatorId: string,
+  target: { id: string; name: string; rating: number; minutes: number; round?: VirtualRound }, users: UserRow[],
+): Promise<Challenge> {
   const id = crypto.randomUUID();
   const now = Date.now();
+  const confirmation = target.round ? 10 * MINUTE : 30_000;
   try {
     const result = await db.batch([
       sql(db, `INSERT INTO challenges(id, guild_id, creator_id, channel_id, problem_id,
-        problem_name, problem_rating, minutes, status, confirm_until, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'waiting', ?, ?)`,
-      id, guildId, creatorId, channelId, problem.id, problem.name, problem.rating, minutes, now + 30_000, now),
+        problem_name, problem_rating, minutes, virtual_round, status, confirm_until, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'waiting', ?, ?)`,
+      id, guildId, creatorId, channelId, target.id, target.name, target.rating, target.minutes,
+      target.round ? JSON.stringify(target.round) : null, now + confirmation, now),
       ...users.map((entry) => sql(db, `INSERT INTO participants(challenge_id, user_id, handle, rating_start)
-        SELECT ?, user_id, handle, rating FROM users WHERE guild_id = ? AND user_id = ? AND registration_id = ?`,
-      id, guildId, entry.user_id, entry.registration_id)),
+        SELECT ?, user_id, handle, rating FROM users WHERE guild_id = ? AND user_id = ? AND registration_id = ?
+          AND NOT EXISTS (SELECT 1 FROM rating_events e
+            WHERE e.guild_id = users.guild_id AND e.user_id = users.user_id AND e.problem_id = ?)`,
+      id, guildId, entry.user_id, entry.registration_id, target.round ? target.id : null)),
       ...users.map((entry) => sql(db, `INSERT INTO challenge_locks(guild_id, user_id, challenge_id) VALUES (?, ?, ?)`,
         guildId, entry.user_id, id)),
     ]);
     if (result.slice(1, 1 + users.length).some((entry) => entry.meta.changes !== 1)) {
       await sql(db, "DELETE FROM challenges WHERE id = ?", id).run();
-      throw new UserError("A participant's account changed. Please start the challenge again.");
+      throw new UserError("A participant's account or round eligibility changed. Please try again.");
     }
   } catch (error) {
     if (/UNIQUE constraint failed: challenge_locks/i.test(errorMessage(error))) {
@@ -49,7 +72,7 @@ export async function createChallenge(
     });
     // Give everyone the full confirmation window after the message is posted.
     await sql(db, "UPDATE challenges SET message_id = ?, confirm_until = ?, dirty = 1 WHERE id = ?",
-      message.id, Date.now() + 30_000, id).run();
+      message.id, Date.now() + confirmation, id).run();
     created.message_id = message.id;
     return created;
   } catch (error) {
@@ -59,6 +82,8 @@ export async function createChallenge(
 }
 
 export function challengeMessage(value: Challenge, players: Participant[]): Message {
+  const round = roundOf(value);
+  if (round) return virtualMessage(value, players[0]!, round);
   const waiting = value.status === "waiting";
   const completed = value.status === "complete" || value.status === "cancelled";
   const labels: Record<Outcome, string> = {
@@ -120,14 +145,27 @@ export function challengeMessage(value: Challenge, players: Participant[]): Mess
   return message;
 }
 
-export async function setReady(db: D1Database, id: string, userId: string, ready: boolean): Promise<void> {
-  const now = Date.now();
+export async function setReady(db: D1Database, id: string, userId: string, ready: boolean, cf = new Codeforces(db)): Promise<void> {
   const current = await challenge(db, id);
   if (!current || current.status !== "waiting") throw new UserError("This challenge is no longer waiting for confirmation.");
+  const round = roundOf(current);
+  if (round && current.confirm_until > Date.now()) {
+    if (!ready || userId !== current.creator_id) throw new UserError("Only the owner can start this virtual round.");
+    const [player] = await participants(db, id);
+    // A suggestion may have been left open while the user tried the contest.
+    if ((await cf.contestSubmissions(player!.handle, round.contestId)).length) {
+      await sql(db, `INSERT OR IGNORE INTO cf_contests(handle, contest_id)
+        SELECT handle, ? FROM cf_accounts WHERE handle = ?`, round.contestId, player!.handle).run();
+      await cancelWaiting(db, id);
+      throw new UserError("You already have submissions in this contest. Use /virtual-participation for a fresh round.");
+    }
+  }
+  const now = Date.now();
   if (current.confirm_until <= now) {
     await cancelWaiting(db, id);
     throw new UserError("The confirmation window has ended.");
   }
+  const duration = round ? round.durationSeconds * 1000 : current.minutes * MINUTE;
   const results = await db.batch([
     sql(db, `UPDATE participants SET ready = ? WHERE challenge_id = ? AND user_id = ?
       AND EXISTS (SELECT 1 FROM challenges WHERE id = ? AND status = 'waiting' AND confirm_until > ?)`,
@@ -137,12 +175,25 @@ export async function setReady(db: D1Database, id: string, userId: string, ready
       version = version + 1, dirty = 1 WHERE id = ? AND status = 'waiting' AND confirm_until > ?
       AND EXISTS (SELECT 1 FROM participants WHERE challenge_id = ?)
       AND NOT EXISTS (SELECT 1 FROM participants WHERE challenge_id = ? AND ready = 0)`,
-    now, now + current.minutes * MINUTE, id, now, id, id),
+    now, now + duration, id, now, id, id),
     sql(db, `UPDATE participants SET next_poll = ? WHERE challenge_id = ?
       AND EXISTS (SELECT 1 FROM challenges WHERE id = ? AND status = 'active' AND starts_at = ?)`,
     now + MINUTE, id, id, now),
   ]);
   if (!results[0]!.meta.changes) throw new UserError("You are not waiting to join this challenge.");
+}
+
+export async function finishVirtualRound(db: D1Database, id: string, userId: string): Promise<void> {
+  const now = Date.now();
+  const result = await db.batch([
+    sql(db, `UPDATE challenges SET ends_at = ?, version = version + 1, dirty = 1
+      WHERE id = ? AND creator_id = ? AND virtual_round IS NOT NULL AND status = 'active' AND ends_at > ?`,
+    now, id, userId, now),
+    sql(db, `UPDATE participants SET next_poll = ? WHERE challenge_id = ? AND user_id = ? AND outcome = 'pending'
+      AND EXISTS (SELECT 1 FROM challenges WHERE id = ? AND virtual_round IS NOT NULL AND ends_at = ?)`,
+    now, id, userId, id, now),
+  ]);
+  if (!result[0]!.meta.changes) throw new UserError("That virtual round is not running.");
 }
 
 export async function cancelWaiting(db: D1Database, id: string): Promise<void> {
@@ -158,19 +209,23 @@ export async function cancelWaiting(db: D1Database, id: string): Promise<void> {
 
 export async function resolveParticipant(
   db: D1Database, value: Challenge, player: Participant, outcome: Exclude<Outcome, "pending">,
+  owner: string | null = null,
 ): Promise<boolean> {
   const resolution = crypto.randomUUID();
   const now = Date.now();
+  const round = roundOf(value);
   const [loss, gain] = ratingChanges(player.rating_start, value.problem_rating, value.minutes);
-  const delta = outcome === "solved" ? gain : outcome === "void" ? 0 : loss;
+  const delta = outcome === "void" ? 0 : round ? roundRatingChange(player.rating_start, round.ratings, solvesOf(player))
+    : outcome === "solved" ? gain : loss;
   // A unique resolution claim gates every write in this transaction. A cron
   // check and a simultaneous button click cannot award or deduct twice.
   const results = await db.batch([
-    sql(db, `UPDATE participants SET outcome = ?, resolution_id = ?, finished_at = ?,
+    sql(db, `UPDATE participants SET outcome = ?, resolution_id = ?, finished_at = ?, round_solves = ?, round_scan = NULL,
       lease_owner = NULL, lease_until = 0, last_error = NULL, can_void = 0
       WHERE challenge_id = ? AND user_id = ? AND outcome = 'pending'
+      AND (? IS NULL OR lease_owner = ?)
       AND EXISTS (SELECT 1 FROM challenges WHERE id = ? AND status = 'active')`,
-    outcome, resolution, now, value.id, player.user_id, value.id),
+    outcome, resolution, now, player.round_solves, value.id, player.user_id, owner, owner, value.id),
     sql(db, `INSERT INTO rating_events(guild_id, user_id, challenge_id, problem_id, problem_name,
       old_rating, new_rating, outcome, created_at)
       SELECT ?, user_id, challenge_id, ?, ?, rating_start, rating_start + ?, ?, ?
@@ -201,12 +256,18 @@ export async function checkParticipant(db: D1Database, cf: Codeforces, id: strin
   if (!player) return;
   const current = (await challenge(db, id))!;
   try {
+    const round = roundOf(current);
+    if (round) {
+      const result = await checkRound(db, cf, current, round, player, owner);
+      if (result) await resolveParticipant(db, current, { ...player, round_solves: result.solves }, result.outcome, owner);
+      return;
+    }
     const submissions = await cf.contestSubmissions(player.handle, problemParts(current.problem_id).contestId, player.scan_from);
     const eligible = submissions.filter((submission) => submissionProblem(submission) === current.problem_id
       && submission.creationTimeSeconds * 1000 >= current.starts_at!
       && submission.creationTimeSeconds * 1000 <= current.ends_at!);
     if (eligible.some((submission) => submission.verdict === "OK")) {
-      await resolveParticipant(db, current, player, "solved");
+      await resolveParticipant(db, current, player, "solved", owner);
       return;
     }
     const testing = Boolean(player.saw_testing) || eligible.some((entry) => !entry.verdict || entry.verdict === "TESTING");
@@ -214,10 +275,10 @@ export async function checkParticipant(db: D1Database, cf: Codeforces, id: strin
       && submissions[submissions.length - 1]!.creationTimeSeconds * 1000 >= current.starts_at!;
     const ended = Date.now() >= current.ends_at!;
     if (ended && !more && !testing) {
-      await resolveParticipant(db, current, player, "failed");
+      await resolveParticipant(db, current, player, "failed", owner);
     } else if (ended && Date.now() >= current.ends_at! + 5 * MINUTE && (more || testing)) {
       // Do not invent a loss when Codeforces cannot provide a final verdict.
-      await resolveParticipant(db, current, player, "void");
+      await resolveParticipant(db, current, player, "void", owner);
     } else {
       await sql(db, `UPDATE participants SET scan_from = ?, saw_testing = ?, next_poll = ?,
         last_error = NULL, can_void = 0 WHERE challenge_id = ? AND user_id = ? AND lease_owner = ? AND outcome = 'pending'`,
@@ -230,7 +291,7 @@ export async function checkParticipant(db: D1Database, cf: Codeforces, id: strin
     }
   } catch (error) {
     if (Date.now() >= current.ends_at! + 5 * MINUTE) {
-      await resolveParticipant(db, current, player, "void");
+      await resolveParticipant(db, current, player, "void", owner);
     } else {
       await db.batch([
         sql(db, `UPDATE participants SET last_error = ?, can_void = ?, next_poll = ?

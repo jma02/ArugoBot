@@ -1,10 +1,10 @@
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import { Catalog, sample, sampleRecentProblems } from "../src/catalog";
-import { isDiv3Or4ContestName } from "../src/contests";
+import { buildRoundCatalog, isDiv3Or4ContestName } from "../src/contests";
 import { ratingChart } from "../src/chart";
 import { COMMANDS } from "../src/command-schema";
-import { ratingChanges } from "../src/rating";
+import { ratingChanges, roundRatingChange } from "../src/rating";
 import { problemUrl } from "../src/types";
 
 describe("original ArugoBot ratings", () => {
@@ -90,6 +90,46 @@ it("keeps Div. 3 and Div. 4 problems out of the catalog", async () => {
   await expect(catalog.problem("2009G3")).rejects.toThrow("not in the catalog");
 });
 
+it("only builds virtuals for finished, standalone rounds with a complete rated lineup", () => {
+  const contest = { phase: "FINISHED", name: "A round", durationSeconds: 8100 };
+  const contests = [
+    { ...contest, id: 1, startTimeSeconds: 10 },
+    { ...contest, id: 2, startTimeSeconds: 20, phase: "CODING" },
+    { ...contest, id: 3, startTimeSeconds: 30, name: "Round (Div. 3)" },
+    { ...contest, id: 4, startTimeSeconds: 40 },
+    { ...contest, id: 5, startTimeSeconds: 40 },
+    { ...contest, id: 6, startTimeSeconds: 60 },
+    { ...contest, id: 7, startTimeSeconds: 70 },
+  ];
+  const problems = contests.flatMap(({ id }) => (id === 7 ? ["A", "C"] : ["B2", "B1", "A"])
+    .map((index) => ({ contestId: id, index })));
+  const ratings = Object.fromEntries(problems.map((p) => [`${p.contestId}${p.index}`, 1300]));
+  delete ratings["6B1"];
+  expect(buildRoundCatalog(contests, problems, ratings)).toEqual([{
+    contestId: 1, name: "A round", contestStartTimeSeconds: 10, durationSeconds: 8100,
+    ratings: { A: 1300, B1: 1300, B2: 1300 },
+  }]);
+});
+
+it("ships virtual rounds consistent with the filtered catalog", async () => {
+  const catalog = new Catalog(env.ASSETS);
+  const rounds = await catalog.rounds();
+  expect(rounds.some((round) => round.contestId === 1000)).toBe(true);
+  expect(rounds.every((round) => !isDiv3Or4ContestName(round.name))).toBe(true);
+  const response = await env.ASSETS.fetch("https://arugobot.invalid/problems/manifest.json");
+  const { index } = await response.json<{ index: Record<string, number> }>();
+  expect(rounds.every((round) => Object.entries(round.ratings)
+    .every(([key, rating]) => index[`${round.contestId}${key}`] === rating))).toBe(true);
+});
+
+it("rates the whole round once, rewarding harder solves and counting missed problems", () => {
+  const ratings = { A: 1500, B: 2000, C: 1500 };
+  expect(roundRatingChange(1500, ratings, {})).toBe(-13);
+  expect(roundRatingChange(1500, ratings, { A: 0 })).toBe(-4);
+  expect(roundRatingChange(1500, ratings, { B: 120 })).toBe(15);
+  expect(roundRatingChange(1500, ratings, { A: 1, B: 2, C: 3 })).toBe(34);
+});
+
 it("samples small suggestion pools without duplicates or mutating the source", () => {
   const original = ["a", "b", "c"];
   expect(sample(original, 10).sort()).toEqual(original);
@@ -126,9 +166,9 @@ it("centers on the newest eligible contest, even if it is years old", () => {
   expect(counts[5]).toBeGreaterThan(0);
 });
 
-it("registers all original features as guild slash commands", () => {
+it("registers all features as guild slash commands", () => {
   expect(COMMANDS.map((command) => command.name).sort()).toEqual([
-    "challenge", "help", "history", "leaderboard", "ping", "rating", "register", "suggest", "unlink",
+    "challenge", "help", "history", "leaderboard", "ping", "rating", "register", "suggest", "unlink", "virtual-participation",
   ]);
   expect(COMMANDS.every((command) => command.contexts[0] === 0)).toBe(true);
 });

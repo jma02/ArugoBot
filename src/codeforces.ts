@@ -85,16 +85,17 @@ export function submissionProblem(submission: Submission): string | null {
   return contest ? `${contest}${submission.problem.index}` : null;
 }
 
-export async function requestSync(db: D1Database, handles: string[]): Promise<void> {
+export async function requestSync(db: D1Database, handles: string[], includeContests = false): Promise<void> {
   const now = Date.now();
+  // Older imports only tracked solves. Backfill them once, on the first virtual request.
   await db.batch(handles.map((handle) => sql(db, `INSERT INTO cf_accounts(handle, next_sync) VALUES (?, ?)
     ON CONFLICT(handle) DO UPDATE SET next_sync = ?, cursor = 1, new_latest_id = 0, scanned = 0,
-      stop_id = MIN(cf_accounts.latest_id, COALESCE(
+      stop_id = CASE WHEN ? AND includes_contests = 0 THEN 0 ELSE MIN(cf_accounts.latest_id, COALESCE(
         (SELECT MIN(submission_id) FROM pending_submissions WHERE handle = excluded.handle),
-        cf_accounts.latest_id))
+        cf_accounts.latest_id)) END
     WHERE cf_accounts.next_sync IS NULL
-      AND (cf_accounts.synced_at IS NULL OR cf_accounts.synced_at < ?)`,
-  handle, now, now, now - MINUTE)));
+      AND (cf_accounts.synced_at IS NULL OR cf_accounts.synced_at < ? OR (? AND includes_contests = 0))`,
+  handle, now, now, Number(includeContests), now - MINUTE, Number(includeContests))));
 }
 
 export async function syncAccount(db: D1Database, cf: Codeforces, handle: string): Promise<void> {
@@ -108,6 +109,8 @@ export async function syncAccount(db: D1Database, cf: Codeforces, handle: string
     const submissions = await cf.submissions(account.handle, account.cursor);
     const accepted = [...new Set(submissions.filter((entry) => entry.verdict === "OK")
       .map(submissionProblem).filter((id): id is string => id !== null))];
+    const contests = [...new Set(submissions.map((entry) => entry.problem.contestId ?? entry.contestId)
+      .filter((id) => id !== undefined))];
     const pending = submissions.filter((entry) => !entry.verdict || entry.verdict === "TESTING").map((entry) => entry.id);
     const resolved = submissions.filter((entry) => entry.verdict && entry.verdict !== "TESTING").map((entry) => entry.id);
     const newLatest = Math.max(account.new_latest_id, submissions[0]?.id ?? 0);
@@ -116,16 +119,19 @@ export async function syncAccount(db: D1Database, cf: Codeforces, handle: string
     await db.batch([
       sql(db, `INSERT OR IGNORE INTO solved(handle, problem_id) SELECT ?, value FROM json_each(?)`,
         account.handle, JSON.stringify(accepted)),
+      sql(db, `INSERT OR IGNORE INTO cf_contests(handle, contest_id) SELECT ?, value FROM json_each(?)`,
+        account.handle, JSON.stringify(contests)),
       sql(db, `DELETE FROM pending_submissions WHERE handle = ?
         AND submission_id IN (SELECT value FROM json_each(?))`, account.handle, JSON.stringify(resolved)),
       sql(db, `INSERT OR IGNORE INTO pending_submissions(handle, submission_id)
         SELECT ?, value FROM json_each(?)`, account.handle, JSON.stringify(pending)),
       sql(db, `UPDATE cf_accounts SET cursor = ?, new_latest_id = ?, latest_id = ?,
         next_sync = ?, synced_at = ?, scanned = scanned + ?, last_error = NULL,
+        includes_contests = MAX(includes_contests, ?),
         lease_owner = NULL, lease_until = 0 WHERE handle = ? AND lease_owner = ?`,
       complete ? 1 : account.cursor + PAGE_SIZE, newLatest, complete ? newLatest : account.latest_id,
       complete ? null : Date.now() + 2100, complete ? Date.now() : account.synced_at,
-      submissions.length, account.handle, owner),
+      submissions.length, Number(account.cursor === 1 && account.stop_id === 0), account.handle, owner),
     ]);
   } catch (error) {
     await sql(db, `UPDATE cf_accounts SET next_sync = ?, last_error = ?, lease_owner = NULL, lease_until = 0
@@ -134,8 +140,10 @@ export async function syncAccount(db: D1Database, cf: Codeforces, handle: string
   }
 }
 
-export async function ensureFreshAccounts(db: D1Database, cf: Codeforces, handles: string[]): Promise<void> {
-  await requestSync(db, handles);
+export async function ensureFreshAccounts(
+  db: D1Database, cf: Codeforces, handles: string[], includeContests = false,
+): Promise<void> {
+  await requestSync(db, handles, includeContests);
   const accounts = (await sql(db, `SELECT * FROM cf_accounts
     WHERE handle COLLATE NOCASE IN (SELECT value FROM json_each(?))`, JSON.stringify(handles)).all<Account>()).results;
   const pending = accounts.filter((entry) => entry.next_sync !== null);
@@ -143,8 +151,9 @@ export async function ensureFreshAccounts(db: D1Database, cf: Codeforces, handle
   // interaction's 30-second post-response lifetime. Cron handles full histories.
   if (pending[0]) await syncAccount(db, cf, pending[0].handle);
   const incomplete = await sql(db, `SELECT handle, scanned FROM cf_accounts
-    WHERE handle COLLATE NOCASE IN (SELECT value FROM json_each(?)) AND next_sync IS NOT NULL LIMIT 1`,
-  JSON.stringify(handles)).first<{ handle: string; scanned: number }>();
+    WHERE handle COLLATE NOCASE IN (SELECT value FROM json_each(?))
+      AND (next_sync IS NOT NULL OR (? AND includes_contests = 0)) LIMIT 1`,
+  JSON.stringify(handles), Number(includeContests)).first<{ handle: string; scanned: number }>();
   if (incomplete) {
     throw new UserError(`Codeforces history for **${incomplete.handle}** is updating (${incomplete.scanned} submissions checked). `
       + "Please try again in a minute. Large histories can take a few minutes.");

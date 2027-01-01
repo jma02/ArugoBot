@@ -80,6 +80,14 @@ export interface Problem {
   rating: number;
 }
 
+export interface VirtualRound {
+  contestId: number;
+  contestStartTimeSeconds: number;
+  name: string;
+  durationSeconds: number;
+  ratings: Record<string, number>;
+}
+
 export interface UserRow {
   guild_id: string;
   user_id: string;
@@ -99,6 +107,7 @@ export interface Challenge {
   problem_name: string;
   problem_rating: number;
   minutes: number;
+  virtual_round: string | null;
   status: "waiting" | "active" | "complete" | "cancelled";
   confirm_until: number;
   starts_at: number | null;
@@ -121,6 +130,8 @@ export interface Participant {
   next_poll: number;
   scan_from: number;
   saw_testing: number;
+  round_solves: string | null;
+  round_scan: string | null;
   last_error: string | null;
   can_void: number;
 }
@@ -159,6 +170,7 @@ export interface Submission {
   verdict?: string;
   contestId?: number;
   problem: { contestId?: number; index: string };
+  author?: { participantType: string; members: { handle: string }[] };
 }
 
 export class UserError extends Error {}
@@ -183,6 +195,10 @@ export function problemParts(id: string): { contestId: number; index: string } {
 export function problemUrl(id: string): string {
   const { contestId, index } = problemParts(id);
   return `https://codeforces.com/contest/${contestId}/problem/${index}?locale=en`;
+}
+
+export function contestUrl(contestId: number): string {
+  return `https://codeforces.com/contest/${contestId}?locale=en`;
 }
 
 export function escapeMarkdown(text: string): string {

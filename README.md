@@ -13,9 +13,10 @@ buttons, a persistent D1 database, and short scheduled jobs.
 | --- | --- |
 | `/register handle` | Verify ownership of your Codeforces handle with a compilation-error submission |
 | `/challenge problem minutes [opponent1 … opponent4]` | Challenge yourself and up to four friends; use a problem ID like `1000A` or a rating like `1500` |
+| `/virtual-participation` | Pick a fresh Codeforces round and play it solo against the original clock for one Arugo rating change |
 | `/suggest rating [opponent1 … opponent4]` | Suggest up to ten problems none of the participants have solved |
 | `/rating [user]` | Display a PNG rating graph |
-| `/history [user] [page]` | Browse challenges and rating changes |
+| `/history [user] [page]` | Browse challenges, virtual round scores, and rating changes |
 | `/leaderboard [page]` | View this server's rankings |
 | `/unlink` | Confirm removal of your handle, rating, and history in this server |
 | `/ping`, `/help` | Check the bot and show help |
@@ -37,6 +38,36 @@ Results normally update within about a minute, plus queue/network delay. The
 actual Codeforces submission timestamp determines whether a solve was on time.
 Pending judgements get up to five minutes of grace; a result that cannot be
 verified is voided rather than treated as a loss.
+
+## Virtual participation
+
+1. Run `/virtual-participation` after linking your handle. The private reply
+   offers up to three rounds, favoring recent contests with a problem near your
+   Arugo rating. A fresh round has **no previous Codeforces submissions** by
+   your handle, even unsuccessful ones, and no rated attempts at the round or
+   its problems in this server. Older accounts may need a one-time history
+   import to check for contests with zero solves.
+2. **Pick** a round. ArugoBot posts a confirmation in the channel. You have
+   ten minutes to press **Start round** or **Cancel**. The bot checks your
+   handle again before starting the original contest clock. Only you can
+   control it, and you cannot overlap a round with another challenge here.
+3. Submit on Codeforces with your linked handle. **ArugoBot runs its own
+   virtual round**; the public Codeforces API cannot register you. Normal
+   solo practice submissions count. If you want Codeforces' virtual mode too,
+   use the optional registration link and press **Start round** when its clock
+   starts. ArugoBot's timer determines which submissions count.
+4. The channel message tracks solves and first accepted times. Use **Check
+   progress** for a manual check or **Finish and rate** to end early. Otherwise
+   the bot checks automatically at the deadline. Only distinct, on-time
+   accepted problems count. Pending verdicts get the same five-minute grace
+   period as challenges.
+
+Each problem contributes the usual Arugo gain for a solve or loss for a miss,
+using your starting rating and the neutral 80-minute formula. The **rounded
+average** is applied once, including for a zero-solve round. This changes
+your server's Arugo rating, **not** your Codeforces rating. `/history` lists
+the round, solved problems, first solve times (minutes:seconds) and rating
+change; `/rating` and `/leaderboard` include the result.
 
 ## Deploy
 
@@ -191,6 +222,10 @@ globally. The script replaces this application's commands in the selected scope.
 Use a separate Discord application for development if you already run ArugoBot
 in production.
 
+For an existing installation, apply migrations and deploy the Worker before
+running `npm run register:commands` to add `/virtual-participation`. Automatic
+Worker deployments do not update Discord's command list.
+
 ### Automatic deployments
 
 On each push to `main`, GitHub Actions runs the type checks, tests, and build.
@@ -276,8 +311,11 @@ References: [Workers limits](https://developers.cloudflare.com/workers/platform/
 ## Refreshing the problem catalog
 
 The checked-in catalog contains rated, non-special Codeforces problems outside
-Div. 3 and Div. 4 contests, split into small files by rating. To fetch new
-problems:
+Div. 3 and Div. 4 contests, split into small files by rating. The same refresh
+builds a compact list of finished one- to three-hour virtual rounds with full
+rated lineups. Parallel contests are skipped because Codeforces can list shared
+problems under only one division. Running rounds keep their original lineup
+and duration across refreshes. To fetch new problems and rounds:
 
 ```bash
 npm run refresh:problems
@@ -344,7 +382,7 @@ results can still be recorded and viewed with `/history`.
 ## Compatibility and attribution
 
 - Prefix commands and reaction controls are replaced with slash commands and buttons.
-- Rating graphs show the most recent 200 challenges; `/history` retains the full history.
+- Rating graphs show the most recent 200 rated results; `/history` retains the full history.
 - There are no background chat readers, Gateway presence updates, or member-list caches.
 - This version starts with a new D1 database. Existing Python SQLite data is not
   imported automatically.

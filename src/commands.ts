@@ -1,7 +1,8 @@
 import { Catalog, sampleRecentProblems } from "./catalog";
 import { ratingChart } from "./chart";
 import {
-  cancelWaiting, checkParticipant, createChallenge, publishChallenge, resolveParticipant, setReady,
+  cancelWaiting, checkParticipant, createChallenge, createVirtualRound, finishVirtualRound, publishChallenge,
+  resolveParticipant, setReady,
 } from "./challenges";
 import { Codeforces, ensureFreshAccounts, solvedProblems } from "./codeforces";
 import { challenge, cooldown, participants, sql, user } from "./database";
@@ -9,18 +10,20 @@ import { Discord, messageLink } from "./discord";
 import { ratingColor } from "./rating";
 import { checkRegistration, createRegistration, publishRegistration } from "./registration";
 import {
-  UserError, actor, escapeMarkdown, option, problemUrl,
+  UserError, actor, contestUrl, escapeMarkdown, option, problemUrl,
   type Env, type Interaction, type Message, type Registration, type UserRow,
 } from "./types";
+import { eligibleRounds, recommendRounds, roundOf, roundSummary, solvesOf } from "./virtual";
 
 const HELP = {
   title: "ArugoBot",
   description: [
     "**/register** — verify and link your Codeforces handle.",
     "**/challenge** — choose a problem ID or rating, a duration, and up to four friends.",
+    "**/virtual-participation** — pick a fresh round and race its original clock for one Arugo rating change.",
     "**/suggest** — find problems none of the selected participants have solved.",
     "**/rating** — see your rating graph.",
-    "**/history** — view challenges and rating changes.",
+    "**/history** — view challenges, virtual rounds, and rating changes.",
     "**/leaderboard** — see this server's rankings.",
     "**/unlink** — erase your rating and linked handle in this server.",
     "",
@@ -73,18 +76,25 @@ export async function historyMessage(db: D1Database, guildId: string, userId: st
   if (!linked) throw new UserError("That user has not linked a Codeforces handle.");
   const count = (await sql(db, "SELECT COUNT(*) AS count FROM rating_events WHERE guild_id = ? AND user_id = ?",
     guildId, userId).first<{ count: number }>())!.count;
-  const rows = (await sql(db, `SELECT problem_id, problem_name, old_rating, new_rating, outcome FROM rating_events
-    WHERE guild_id = ? AND user_id = ? ORDER BY id DESC LIMIT 10 OFFSET ?`, guildId, userId, (page - 1) * 10)
-    .all<{ problem_id: string; problem_name: string; old_rating: number; new_rating: number; outcome: string }>()).results;
+  const rows = (await sql(db, `SELECT e.problem_id, e.problem_name, e.old_rating, e.new_rating, c.virtual_round, p.round_solves
+    FROM rating_events e JOIN challenges c ON c.id = e.challenge_id
+    LEFT JOIN participants p ON p.challenge_id = e.challenge_id AND p.user_id = e.user_id
+    WHERE e.guild_id = ? AND e.user_id = ? ORDER BY e.id DESC LIMIT 10 OFFSET ?`, guildId, userId, (page - 1) * 10)
+    .all<{ problem_id: string; problem_name: string; old_rating: number; new_rating: number;
+      virtual_round: string | null; round_solves: string | null }>()).results;
   if (!rows.length && page > 1) throw new UserError("That history page is empty.");
   return {
     embeds: [{
-      title: "Challenge history",
+      title: "Arugo history",
       description: `<@${userId}>\n\n` + (rows.map((entry) => {
         const delta = entry.new_rating - entry.old_rating;
-        return `[${entry.problem_id}. ${escapeMarkdown(entry.problem_name.slice(0, 100))}](${problemUrl(entry.problem_id)})`
-          + `\n${entry.old_rating} → **${entry.new_rating}** (${delta >= 0 ? "+" : ""}${delta})`;
-      }).join("\n\n") || "No challenges yet."),
+        const round = roundOf(entry);
+        const name = escapeMarkdown(entry.problem_name.slice(0, 100));
+        const label = round
+          ? `[Virtual: ${name}](${contestUrl(round.contestId)}) — ${roundSummary(round, solvesOf(entry))}`
+          : `[${entry.problem_id}. ${name}](${problemUrl(entry.problem_id)})`;
+        return `${label}\n${entry.old_rating} → **${entry.new_rating}** (${delta >= 0 ? "+" : ""}${delta})`;
+      }).join("\n\n") || "No challenges or virtual rounds yet."),
       color: ratingColor(linked.rating),
       footer: { text: `Page ${page} of ${Math.max(1, Math.ceil(count / 10))}` },
     }],
@@ -150,6 +160,12 @@ async function runCommand(env: Env, discord: Discord, cf: Codeforces, interactio
       });
       return;
     }
+    case "virtual-participation": {
+      const linked = await user(env.DB, guildId, userId);
+      if (!linked) throw new UserError("Link your Codeforces handle with /register first.");
+      await discord.response(interaction, await recommendRounds(env, cf, linked));
+      return;
+    }
     case "challenge":
     case "suggest": {
       const group = await linkedGroup(env, interaction);
@@ -209,7 +225,7 @@ async function runCommand(env: Env, discord: Discord, cf: Codeforces, interactio
           description: `<@${target}> — **${linked.rating}**`,
           color: ratingColor(linked.rating),
           image: { url: "attachment://rating.png" },
-          footer: { text: count > 200 ? "Most recent 200 challenges · full history is available with /history" : `${count} challenges` },
+          footer: { text: count > 200 ? "Most recent 200 results · full history is available with /history" : `${count} rated results` },
         }],
       }, await ratingChart(values, Math.max(0, count - events.length)));
       return;
@@ -231,6 +247,20 @@ async function runButton(env: Env, discord: Discord, cf: Codeforces, interaction
   const guildId = interaction.guild_id!;
   const [kind, action, id, owner] = (interaction.data?.custom_id ?? "").split(":");
   switch (kind) {
+    case "virtual": {
+      const linked = await user(env.DB, guildId, userId);
+      if (!linked || id !== userId || owner !== linked.registration_id) {
+        throw new UserError("Use /virtual-participation to get your own round choices.");
+      }
+      const round = (await eligibleRounds(env, linked)).find((entry) => entry.contestId === Number(action));
+      if (!round) throw new UserError("That round is no longer eligible. Try /virtual-participation again.");
+      const created = await createVirtualRound(env.DB, discord, interaction.channel_id!, linked, round);
+      await discord.response(interaction, {
+        content: `Start your virtual round here: ${messageLink(guildId, created.channel_id, created.message_id!)}`,
+        embeds: [], components: [],
+      });
+      return;
+    }
     case "keep":
       if (action !== userId) throw new UserError("This confirmation belongs to another user.");
       await discord.response(interaction, { content: "Your account was kept.", embeds: [], components: [] });
@@ -275,15 +305,25 @@ async function runButton(env: Env, discord: Discord, cf: Codeforces, interaction
       const player = (await participants(env.DB, current.id)).find((entry) => entry.user_id === userId);
       if (!player) throw new UserError("Only participants can use these challenge buttons.");
       if (action === "ready" || action === "unready") {
-        await setReady(env.DB, current.id, userId, action === "ready");
+        try {
+          await setReady(env.DB, current.id, userId, action === "ready", cf);
+        } finally {
+          // A failed pre-start check can cancel the invitation.
+          await publishChallenge(env.DB, discord, current.id);
+        }
+        return;
       } else if (action === "decline") {
         if (current.status !== "waiting") throw new UserError("This challenge has already started.");
         await cancelWaiting(env.DB, current.id);
       } else if (action === "check") {
         if (!await cooldown(env.DB, `check:${userId}`, 20_000)) throw new UserError("Please wait before checking again. Automatic checks are still running.");
         await checkParticipant(env.DB, cf, current.id, userId);
+      } else if (action === "finish" && current.virtual_round) {
+        await finishVirtualRound(env.DB, current.id, userId);
+        await checkParticipant(env.DB, cf, current.id, userId);
       } else if (action === "giveup" || action === "void") {
         if (current.status !== "active" || player.outcome !== "pending") throw new UserError("Your result has already been recorded.");
+        if (action === "giveup" && current.virtual_round) throw new UserError("Use Finish and rate to end your round early.");
         if (action === "giveup" && Date.now() >= current.ends_at!) throw new UserError("Time is up. Use Check my result to verify your submissions.");
         if (action === "void" && !player.can_void) throw new UserError("Cancellation without a rating change is available when Codeforces cannot be reached.");
         await resolveParticipant(env.DB, current, player, action === "giveup" ? "gave_up" : "void");

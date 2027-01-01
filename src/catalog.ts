@@ -1,4 +1,4 @@
-import { UserError, type Env, type Problem } from "./types";
+import { UserError, type Env, type Problem, type VirtualRound } from "./types";
 
 interface Manifest {
   updatedAt: string;
@@ -22,6 +22,10 @@ export class Catalog {
       throw new UserError("Choose a rating from 800 to 3500 in steps of 100.");
     }
     return this.json<Problem[]>(`${rating}.json`);
+  }
+
+  rounds(): Promise<VirtualRound[]> {
+    return this.json<VirtualRound[]>("rounds.json");
   }
 
   async problem(id: string): Promise<Problem> {
@@ -61,7 +65,7 @@ export function sample<T>(values: T[], count: number): T[] {
 }
 
 // Favor the newest eligible contest without excluding older ones.
-export function sampleRecentProblems(problems: Problem[], count: number): Problem[] {
+export function sampleRecentProblems<T extends Pick<Problem, "contestStartTimeSeconds">>(problems: T[], count: number): T[] {
   if (count <= 0 || problems.length === 0) return [];
 
   const pool = problems.slice();
@@ -73,7 +77,7 @@ export function sampleRecentProblems(problems: Problem[], count: number): Proble
     return 1 + Math.round(63 * Math.exp(-0.5 * distance * distance));
   });
   let totalWeight = weights.reduce((total, weight) => total + weight, 0);
-  const chosen: Problem[] = [];
+  const chosen: T[] = [];
   while (chosen.length < count && pool.length) {
     let ticket = randomIndex(totalWeight);
     let index = 0;

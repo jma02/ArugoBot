@@ -23,6 +23,9 @@ export const COMMANDS = [
     ],
   },
   {
+    name: "virtual-participation", description: "Pick an unattempted Codeforces round for a timed, rated solo virtual.",
+  },
+  {
     name: "suggest", description: "Find problems that none of the selected participants have solved.",
     options: [
       { type: 4, name: "rating", description: "Problem rating (a multiple of 100)", required: true, min_value: 800, max_value: 3500 },
@@ -34,7 +37,7 @@ export const COMMANDS = [
     options: [userOption("user", "Whose rating to show (defaults to you)")],
   },
   {
-    name: "history", description: "Show challenge history and rating changes.",
+    name: "history", description: "Show challenges, virtual rounds, and rating changes.",
     options: [userOption("user", "Whose history to show (defaults to you)"), pageOption],
   },
   { name: "leaderboard", description: "Show this server's ArugoBot rankings.", options: [pageOption] },
