@@ -53,13 +53,19 @@ it("loads an actual problem from the bundled Codeforces catalog", async () => {
   expect((await catalog.problem("1000a")).id).toBe("1000A");
   expect((await catalog.problem("4a")).name).toBe("Watermelon");
   expect((await catalog.problem("4a")).contestStartTimeSeconds).toBe(1_268_395_200);
-  expect(problemUrl("4A")).toBe("https://codeforces.com/problemset/problem/4/A?locale=en");
   const bucket = await catalog.bucket(1500);
   expect(bucket.length).toBeGreaterThan(10);
   expect(bucket.every((problem) => problem.rating === 1500)).toBe(true);
   expect(bucket.every((problem) => Number.isInteger(problem.contestStartTimeSeconds))).toBe(true);
   await expect(catalog.bucket(1550)).rejects.toThrow("steps of 100");
   await expect(catalog.problem("not-a-problem")).rejects.toThrow("not in the catalog");
+});
+
+it("links to the original contest and preserves the full problem index", () => {
+  expect(problemUrl("4A")).toBe("https://codeforces.com/contest/4/problem/A?locale=en");
+  expect(problemUrl("2284C2")).toBe("https://codeforces.com/contest/2284/problem/C2?locale=en");
+  expect(problemUrl("92101")).toBe("https://codeforces.com/contest/921/problem/01?locale=en");
+  expect(() => problemUrl("1500")).toThrow("problem ID");
 });
 
 it("keeps Russian-only problem titles out of the catalog", async () => {

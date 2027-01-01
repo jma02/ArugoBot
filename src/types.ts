@@ -174,14 +174,15 @@ export function option(interaction: Interaction, name: string): string | number 
 }
 
 export function problemParts(id: string): { contestId: number; index: string } {
-  const match = /^(\d{1,7})([A-Z][A-Z0-9]*)$/.exec(id);
+  // Contest 921 uses indices 01 through 14, so its stored IDs have no letter separator.
+  const match = /^(\d{1,7})([A-Z][A-Z0-9]*)$/.exec(id) ?? /^(921)(0[1-9]|1[0-4])$/.exec(id);
   if (!match) throw new UserError("Use a Codeforces problem ID such as 1000A.");
   return { contestId: Number(match[1]), index: match[2]! };
 }
 
 export function problemUrl(id: string): string {
   const { contestId, index } = problemParts(id);
-  return `https://codeforces.com/problemset/problem/${contestId}/${index}?locale=en`;
+  return `https://codeforces.com/contest/${contestId}/problem/${index}?locale=en`;
 }
 
 export function escapeMarkdown(text: string): string {
