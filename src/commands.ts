@@ -173,7 +173,7 @@ async function runCommand(env: Env, discord: Discord, cf: Codeforces, interactio
     case "virtual-participation": {
       const linked = await user(env.DB, guildId, userId);
       if (!linked) throw new UserError("Link your Codeforces handle with /register first.");
-      await discord.response(interaction, await recommendRounds(env, cf, linked));
+      await discord.response(interaction, await recommendRounds(env, cf, linked, channelId));
       return;
     }
     case "challenge":
@@ -267,7 +267,7 @@ async function runButton(env: Env, discord: Discord, cf: Codeforces, interaction
       if (!round) throw new UserError("That round is no longer available. Choose another with /virtual-participation.");
       const created = await createVirtualRound(env.DB, discord, interaction.channel_id!, linked, round);
       await discord.response(interaction, {
-        content: `[Open your round](${messageLink(guildId, created.channel_id, created.message_id!)}) and press **Start round** when you're ready.`,
+        content: `<@${userId}> picked [${escapeMarkdown(round.name)}](${messageLink(guildId, created.channel_id, created.message_id!)}).`,
         embeds: [], components: [],
       });
       return;

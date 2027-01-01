@@ -91,13 +91,14 @@ export async function eligibleRounds(env: Env, player: UserRow): Promise<Virtual
     && !Object.keys(ratings).some((index) => rated.has(`${contestId}${index}`)));
 }
 
-export async function recommendRounds(env: Env, cf: Codeforces, player: UserRow): Promise<Message> {
+export async function recommendRounds(env: Env, cf: Codeforces, player: UserRow, channelId: string): Promise<Message> {
   const active = await sql(env.DB, `SELECT c.* FROM challenge_locks l JOIN challenges c ON c.id = l.challenge_id
     WHERE l.guild_id = ? AND l.user_id = ?`, player.guild_id, player.user_id).first<Challenge>();
   if (active) {
     const kind = active.virtual_round ? "virtual round" : "challenge";
-    const link = active.message_id ? ` [Open ${kind}](${messageLink(player.guild_id, active.channel_id, active.message_id)})` : "";
-    return { content: `You're already in a ${kind} on this server.${link}` };
+    const link = active.message_id && active.channel_id === channelId
+      ? ` [Open ${kind}](${messageLink(player.guild_id, channelId, active.message_id)})` : "";
+    return { content: `<@${player.user_id}> is already in a ${kind} on this server.${link}` };
   }
   await ensureFreshAccounts(env.DB, cf, [player.handle], true);
   const rounds = await eligibleRounds(env, player);
@@ -107,14 +108,14 @@ export async function recommendRounds(env: Env, cf: Codeforces, player: UserRow)
     .map((round, index) => ({ round, label: "ABC"[index] }));
   return {
     embeds: [{
-      title: "Rounds you haven't tried",
-      description: `Choose a round for **${escapeMarkdown(player.handle)}**. The timer starts when you press **Start round**.`,
+      title: `Virtual rounds for ${player.handle}`,
+      description: `Only <@${player.user_id}> can pick a round. The timer starts when they press **Start round**.`,
       color: ratingColor(player.rating),
       fields: choices.map(({ round, label }) => ({
         name: `${label}. ${round.name}`,
         value: `${Object.keys(round.ratings).length} problems, ${round.durationSeconds / 60} minutes`,
       })),
-      footer: { text: "Only your Arugo rating changes." },
+      footer: { text: "Rated on Arugo only." },
     }],
     components: [{
       type: 1, components: choices.map(({ round, label }) => ({

@@ -81,6 +81,7 @@ it("backfills older accounts, recommends fresh rounds, and limits picking, start
   expect(new Set(picks.map((button) => button.custom_id)).size).toBe(3);
   const pick = picks[0]!.custom_id!;
   await handleInteraction(env, interaction(pick, "11"));
+  expect(messages.at(-1)!.flags).toBe(64);
   await handleInteraction(env, interaction(pick.replace("registration", "old")));
   expect(await env.DB.prepare("SELECT * FROM challenges").first()).toBeNull();
 

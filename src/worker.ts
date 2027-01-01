@@ -54,7 +54,7 @@ export default {
     // three-second response window. Durable work continues in D1 + cron.
     ctx.waitUntil(handleInteraction(env, interaction));
     if (interaction.type === 3) return Response.json({ type: 6 });
-    const privateReply = ["register", "unlink", "challenge", "virtual-participation"].includes(interaction.data.name ?? "");
+    const privateReply = ["register", "unlink", "challenge"].includes(interaction.data.name ?? "");
     return Response.json({ type: 5, data: privateReply ? { flags: 64 } : {} });
   },
 

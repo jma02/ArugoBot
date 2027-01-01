@@ -41,9 +41,10 @@ verified is voided rather than treated as a loss.
 
 ## Virtual participation
 
-1. Run `/virtual-participation` after linking your handle. The private reply
-   offers up to three rounds, favoring recent contests with a problem near your
-   Arugo rating. The bot skips any round you've submitted to on Codeforces,
+1. Run `/virtual-participation` after linking your handle. Everyone in the
+   channel can see the recommendations, but only you can pick a round.
+   The bot suggests up to three rounds, favoring recent contests with a problem
+   near your Arugo rating. It skips any round you've submitted to on Codeforces,
    even if you solved nothing. It also skips rounds you've played here or
    that include a problem you've tried in a rated challenge on this server.
    Older accounts may need a one-time import of their submission history.

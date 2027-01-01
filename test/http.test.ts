@@ -104,13 +104,13 @@ it("defers a slow registration privately before Codeforces finishes", async () =
   expect(registration).toEqual({ handle: "tourist", status: "pending" });
 });
 
-it("keeps virtual recommendations private and requires a linked account", async () => {
+it("defers /virtual-participation publicly and still requires a linked account", async () => {
   const transport = vi.mocked(fetch).mockResolvedValue(Response.json({ id: "reply" }));
   const ctx = createExecutionContext();
   const response = await worker.fetch(await signed({
     ...ping, data: { name: "virtual-participation" },
   }), testEnv(), ctx);
-  expect(await response.json()).toEqual({ type: 5, data: { flags: 64 } });
+  expect(await response.json()).toEqual({ type: 5, data: {} });
   await waitOnExecutionContext(ctx);
   expect(transport).toHaveBeenCalledOnce();
   expect(JSON.parse(String(transport.mock.calls[0]![1]!.body)).content).toContain("/register");
