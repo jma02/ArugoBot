@@ -1,5 +1,5 @@
 import { sql } from "./database";
-import { UserError, errorMessage, type Account, type Submission } from "./types";
+import { UserError, errorMessage, escapeMarkdown, type Account, type Submission } from "./types";
 
 const PAGE_SIZE = 200;
 const MINUTE = 60_000;
@@ -25,7 +25,7 @@ export class Codeforces {
       SET next_at = MAX(next_at, backoff_until, ?) + 2100
       WHERE id = 1 AND MAX(next_at, backoff_until, ?) <= ?
       RETURNING next_at`, now, now, now + 8_000).first<{ next_at: number }>();
-    if (!slot) throw new CodeforcesError("Codeforces requests are busy. Please try again in a moment.", true, false);
+    if (!slot) throw new CodeforcesError("The bot is busy checking submissions. Try again in a few seconds.", true, false);
     const wait = slot.next_at - 2100 - Date.now();
     if (wait > 0) await this.sleep(wait);
     const query = new URLSearchParams(Object.entries(parameters).map(([key, value]) => [key, String(value)]));
@@ -39,25 +39,25 @@ export class Codeforces {
         ? `${error.name}: ${error.message.replace(/https?:\/\/\S+/g, "[URL]").slice(0, 200)}`
         : "Unknown transport error";
       console.error("Codeforces transport failure:", detail);
-      throw new CodeforcesError("Codeforces could not be reached. Please try again shortly.");
+      throw new CodeforcesError("Codeforces could not be reached. Try again in a minute.");
     }
     if (response.status === 429) {
       const retry = Number(response.headers.get("Retry-After"));
       const delay = Number.isFinite(retry) && retry > 0 ? Math.min(retry * 1000, 300_000) : MINUTE;
       await sql(this.db, "UPDATE api_budget SET backoff_until = MAX(backoff_until, ?) WHERE id = 1",
         Date.now() + delay).run();
-      throw new CodeforcesError("Codeforces is limiting requests. ArugoBot will retry shortly.", true, false);
+      throw new CodeforcesError("Codeforces is limiting requests. Try again later.", true, false);
     }
     let data: { status: string; result?: T; comment?: string };
     try {
       data = await response.json<typeof data>();
     } catch {
-      throw new CodeforcesError("Codeforces returned an unavailable response. Please try again later.");
+      throw new CodeforcesError("Couldn't read the response from Codeforces. Try again later.");
     }
     if (!response.ok || data.status !== "OK" || data.result === undefined) {
       const invalidHandle = /(?:handle.*not found|handles:.*not found)/i.test(data.comment ?? "");
       throw new CodeforcesError(
-        invalidHandle ? "That Codeforces handle was not found." : "Codeforces is unavailable. ArugoBot will retry shortly.",
+        invalidHandle ? "That Codeforces handle was not found." : "Codeforces is unavailable. Try again later.",
         !invalidHandle,
       );
     }
@@ -155,8 +155,8 @@ export async function ensureFreshAccounts(
       AND (next_sync IS NOT NULL OR (? AND includes_contests = 0)) LIMIT 1`,
   JSON.stringify(handles), Number(includeContests)).first<{ handle: string; scanned: number }>();
   if (incomplete) {
-    throw new UserError(`Codeforces history for **${incomplete.handle}** is updating (${incomplete.scanned} submissions checked). `
-      + "Please try again in a minute. Large histories can take a few minutes.");
+    throw new UserError(`Loading submissions for **${escapeMarkdown(incomplete.handle)}** `
+      + `(${incomplete.scanned} checked). Try again in a minute.`);
   }
 }
 

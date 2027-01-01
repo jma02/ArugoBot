@@ -13,7 +13,7 @@ export async function createRegistration(
   env: Env, discord: Discord, cf: Codeforces,
   guildId: string, channelId: string, userId: string, input: string,
 ): Promise<Registration> {
-  if (await user(env.DB, guildId, userId)) throw new UserError("You already have a linked handle. Use /unlink to remove it first.");
+  if (await user(env.DB, guildId, userId)) throw new UserError("You've already linked a handle. Use /unlink to change it.");
   const existing = await sql(env.DB, `SELECT * FROM registrations
     WHERE guild_id = ? AND user_id = ? AND status = 'pending'`, guildId, userId).first<Registration>();
   if (existing) return existing;
@@ -46,21 +46,23 @@ export function registrationMessage(registration: Registration): Message {
   if (registration.status !== "pending") {
     return {
       embeds: [{
-        title: registration.status === "verified" ? "Handle verified" : "Verification ended",
-        description: `<@${registration.user_id}> — ${registration.detail ?? "Please try /register again."}`,
+        title: registration.status === "verified" ? "Handle verified" : registration.status === "expired" ? "Verification expired" : "Verification failed",
+        description: `<@${registration.user_id}>\n${registration.detail ?? "Run /register again."}`,
         color: registration.status === "verified" ? 0x22c55e : 0x64748b,
       }],
       components: [],
     };
   }
+  const deadline = Math.floor(registration.submit_until / 1000);
   return {
     embeds: [{
       title: "Verify your Codeforces handle",
-      description: `<@${registration.user_id}>, submit a **compilation error** as **${escapeMarkdown(registration.handle)}** `
-        + `to [${registration.problem_id}](${problemUrl(registration.problem_id)}) `
-        + `before <t:${Math.floor(registration.submit_until / 1000)}:R>.\n`
-        + "ArugoBot will check automatically, or you can press the button after submitting.",
+      description: `<@${registration.user_id}>, sign in as **${escapeMarkdown(registration.handle)}**.\n`
+        + `On [${registration.problem_id}](${problemUrl(registration.problem_id)}), submit code that won't compile. `
+        + "In C++, just submit `#error`.\n"
+        + `Deadline: <t:${deadline}:T> (<t:${deadline}:R>)`,
       color: 0x3b82f6,
+      footer: { text: "Verification runs automatically. Use the button to check sooner." },
     }],
     components: [{
       type: 1, components: [{
@@ -75,7 +77,7 @@ export async function completeRegistration(db: D1Database, registration: Registr
   await db.batch([
     sql(db, `UPDATE registrations SET status = 'verified', detail = ?, dirty = 1
       WHERE id = ? AND status = 'pending' AND lease_owner = ?`,
-    `Linked **${escapeMarkdown(registration.handle)}**. Your starting rating is **1500**.`,
+    `Linked **${escapeMarkdown(registration.handle)}**. Arugo rating: **1500**.`,
     registration.id, owner),
     sql(db, `INSERT INTO users(guild_id, user_id, handle, rating, registration_id, created_at)
       SELECT guild_id, user_id, handle, 1500, id, ? FROM registrations
@@ -107,14 +109,14 @@ export async function checkRegistration(db: D1Database, cf: Codeforces, id: stri
       } catch (error) {
         if (!/UNIQUE constraint failed/i.test(errorMessage(error))) throw error;
         await sql(db, `UPDATE registrations SET status = 'failed', dirty = 1,
-          detail = 'This user or handle was already linked. Use /register to check your account.'
+          detail = 'This Discord account or Codeforces handle is already linked.'
           WHERE id = ? AND status = 'pending' AND lease_owner = ?`, id, owner).run();
       }
     } else if (now >= registration.submit_until
       && (!eligible.some((entry) => !entry.verdict || entry.verdict === "TESTING")
         || now >= registration.submit_until + 5 * MINUTE)) {
       await sql(db, `UPDATE registrations SET status = 'expired', dirty = 1,
-        detail = 'No qualifying compilation error was found. Use /register to try again.'
+        detail = 'No compilation error before the deadline. Run /register to try again.'
         WHERE id = ? AND status = 'pending' AND lease_owner = ?`, id, owner).run();
     }
   } catch (error) {

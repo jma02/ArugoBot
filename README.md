@@ -13,7 +13,7 @@ buttons, a persistent D1 database, and short scheduled jobs.
 | --- | --- |
 | `/register handle` | Verify ownership of your Codeforces handle with a compilation-error submission |
 | `/challenge problem minutes [opponent1 … opponent4]` | Challenge yourself and up to four friends; use a problem ID like `1000A` or a rating like `1500` |
-| `/virtual-participation` | Pick a fresh Codeforces round and play it solo against the original clock for one Arugo rating change |
+| `/virtual-participation` | Choose a past Codeforces round you haven't tried. Only your Arugo rating changes. |
 | `/suggest rating [opponent1 … opponent4]` | Suggest up to ten problems none of the participants have solved |
 | `/rating [user]` | Display a PNG rating graph |
 | `/history [user] [page]` | Browse challenges, virtual round scores, and rating changes |
@@ -43,10 +43,10 @@ verified is voided rather than treated as a loss.
 
 1. Run `/virtual-participation` after linking your handle. The private reply
    offers up to three rounds, favoring recent contests with a problem near your
-   Arugo rating. A fresh round has **no previous Codeforces submissions** by
-   your handle, even unsuccessful ones, and no rated attempts at the round or
-   its problems in this server. Older accounts may need a one-time history
-   import to check for contests with zero solves.
+   Arugo rating. The bot skips any round you've submitted to on Codeforces,
+   even if you solved nothing. It also skips rounds you've played here or
+   that include a problem you've tried in a rated challenge on this server.
+   Older accounts may need a one-time import of their submission history.
 2. **Pick** a round. ArugoBot posts a confirmation in the channel. You have
    ten minutes to press **Start round** or **Cancel**. The bot checks your
    handle again before starting the original contest clock. Only you can
@@ -57,7 +57,7 @@ verified is voided rather than treated as a loss.
    use the optional registration link and press **Start round** when its clock
    starts. ArugoBot's timer determines which submissions count.
 4. The channel message tracks solves and first accepted times. Use **Check
-   progress** for a manual check or **Finish and rate** to end early. Otherwise
+   progress** for a manual check or **Finish early** to score the round now. Otherwise
    the bot checks automatically at the deadline. Only distinct, on-time
    accepted problems count. Pending verdicts get the same five-minute grace
    period as challenges.

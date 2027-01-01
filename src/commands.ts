@@ -7,7 +7,7 @@ import {
 import { Codeforces, ensureFreshAccounts, solvedProblems } from "./codeforces";
 import { challenge, cooldown, participants, sql, user } from "./database";
 import { Discord, messageLink } from "./discord";
-import { ratingColor } from "./rating";
+import { formatRatingChange, ratingColor } from "./rating";
 import { checkRegistration, createRegistration, publishRegistration } from "./registration";
 import {
   UserError, actor, contestUrl, escapeMarkdown, option, problemUrl,
@@ -16,20 +16,31 @@ import {
 import { eligibleRounds, recommendRounds, roundOf, roundSummary, solvesOf } from "./virtual";
 
 const HELP = {
-  title: "ArugoBot",
-  description: [
-    "**/register** — verify and link your Codeforces handle.",
-    "**/challenge** — choose a problem ID or rating, a duration, and up to four friends.",
-    "**/virtual-participation** — pick a fresh round and race its original clock for one Arugo rating change.",
-    "**/suggest** — find problems none of the selected participants have solved.",
-    "**/rating** — see your rating graph.",
-    "**/history** — view challenges, virtual rounds, and rating changes.",
-    "**/leaderboard** — see this server's rankings.",
-    "**/unlink** — erase your rating and linked handle in this server.",
-    "",
-    "New accounts start at **1500**. Use buttons to confirm challenges and check results.",
-    "Results update about once per minute; submission timestamps determine whether you finished in time.",
-  ].join("\n"),
+  title: "ArugoBot commands",
+  description: "Link your Codeforces handle with `/register`. Your Arugo rating starts at **1500**.",
+  fields: [
+    {
+      name: "Practice",
+      value: [
+        "`/suggest 1500` Find unsolved problems rated 1500.",
+        "`/challenge 1000A 60` Try 1000A in 60 minutes. You can use a rating instead of a problem ID.",
+        "Both commands let you include up to four friends.",
+      ].join("\n"),
+    },
+    {
+      name: "Virtual rounds",
+      value: "`/virtual-participation` Choose a past Codeforces round you haven't tried. Only your Arugo rating changes.",
+    },
+    {
+      name: "Results",
+      value: [
+        "`/rating` View your rating graph.",
+        "`/history` Check past scores and rating changes.",
+        "`/leaderboard` See the server rankings.",
+      ].join("\n"),
+    },
+    { name: "Account", value: "`/unlink` Remove your handle and delete your rating and history on this server." },
+  ],
   color: 0x3b82f6,
 };
 
@@ -85,15 +96,14 @@ export async function historyMessage(db: D1Database, guildId: string, userId: st
   if (!rows.length && page > 1) throw new UserError("That history page is empty.");
   return {
     embeds: [{
-      title: "Arugo history",
+      title: "Past results",
       description: `<@${userId}>\n\n` + (rows.map((entry) => {
-        const delta = entry.new_rating - entry.old_rating;
         const round = roundOf(entry);
         const name = escapeMarkdown(entry.problem_name.slice(0, 100));
         const label = round
-          ? `[Virtual: ${name}](${contestUrl(round.contestId)}) — ${roundSummary(round, solvesOf(entry))}`
+          ? `[${name}](${contestUrl(round.contestId)})\n${roundSummary(round, solvesOf(entry))}`
           : `[${entry.problem_id}. ${name}](${problemUrl(entry.problem_id)})`;
-        return `${label}\n${entry.old_rating} → **${entry.new_rating}** (${delta >= 0 ? "+" : ""}${delta})`;
+        return `${label}\n${formatRatingChange(entry.old_rating, entry.new_rating)}`;
       }).join("\n\n") || "No challenges or virtual rounds yet."),
       color: ratingColor(linked.rating),
       footer: { text: `Page ${page} of ${Math.max(1, Math.ceil(count / 10))}` },
@@ -113,7 +123,7 @@ export async function leaderboardMessage(db: D1Database, guildId: string, page: 
       title: "Server leaderboard",
       description: rows.map((entry, index) => {
         const rank = (page - 1) * 10 + index + 1;
-        return `${["🥇", "🥈", "🥉"][rank - 1] ?? `${rank}.`} <@${entry.user_id}> — **${entry.rating}**`;
+        return `${["🥇", "🥈", "🥉"][rank - 1] ?? `${rank}.`} <@${entry.user_id}> · **${entry.rating}**`;
       }).join("\n") || "No linked accounts yet. Use /register to join.",
       color: 0xf59e0b,
       footer: { text: `Page ${page} of ${Math.max(1, Math.ceil(count / 10))}` },
@@ -138,23 +148,23 @@ async function runCommand(env: Env, discord: Discord, cf: Codeforces, interactio
       if (typeof handle !== "string") throw new UserError("Enter your Codeforces handle.");
       const registration = await createRegistration(env, discord, cf, guildId, channelId, userId, handle);
       await discord.response(interaction, { content: registration.message_id
-        ? `Verify your handle here: ${messageLink(guildId, registration.channel_id, registration.message_id)}`
-        : "Your verification is being prepared. Please try again shortly." });
+        ? `[Open verification instructions](${messageLink(guildId, registration.channel_id, registration.message_id)})`
+        : "Still setting up verification. Try /register again in a few seconds." });
       return;
     }
     case "unlink": {
       const linked = await user(env.DB, guildId, userId);
-      if (!linked) throw new UserError("You do not have a linked Codeforces handle.");
+      if (!linked) throw new UserError("You haven't linked a Codeforces handle here.");
       await discord.response(interaction, {
         embeds: [{
-          title: "Unlink your handle?",
-          description: "This erases your ArugoBot rating and challenge history in this server. It cannot be undone.",
+          title: `Unlink ${linked.handle}?`,
+          description: "This permanently deletes your Arugo rating and history on this server. Your Codeforces account won't change.",
           color: 0xef4444,
         }],
         components: [{
           type: 1, components: [
-            { type: 2, style: 4, label: "Unlink and erase progress", custom_id: `unlink:${userId}:${linked.registration_id}` },
-            { type: 2, style: 2, label: "Keep account", custom_id: `keep:${userId}` },
+            { type: 2, style: 4, label: "Unlink and delete history", custom_id: `unlink:${userId}:${linked.registration_id}` },
+            { type: 2, style: 2, label: "Cancel", custom_id: `keep:${userId}` },
           ],
         }],
       });
@@ -173,7 +183,7 @@ async function runCommand(env: Env, discord: Discord, cf: Codeforces, interactio
       const isChallenge = interaction.data.name === "challenge";
       if (isChallenge && await sql(env.DB, `SELECT 1 FROM challenge_locks WHERE guild_id = ?
         AND user_id IN (SELECT value FROM json_each(?)) LIMIT 1`, guildId, ids).first()) {
-        throw new UserError("Someone is already in a challenge in this server.");
+        throw new UserError("Someone is already in a challenge or virtual round on this server.");
       }
       const handles = group.map((entry) => entry.handle);
       await ensureFreshAccounts(env.DB, cf, handles);
@@ -184,10 +194,10 @@ async function runCommand(env: Env, discord: Discord, cf: Codeforces, interactio
         const choices = sampleRecentProblems((await catalog.bucket(rating)).filter((problem) => !solved.has(problem.id)), 10);
         await discord.response(interaction, {
           embeds: [{
-            title: `Problem suggestions · ${rating}`,
+            title: `Problems rated ${rating}`,
             description: choices.map((problem) =>
               `[${problem.id}. ${escapeMarkdown(problem.name.slice(0, 120))}](${problemUrl(problem.id)})`).join("\n")
-              || "No unsolved problems were found at that rating. Try another rating.",
+              || "No unsolved problems left. Try a different rating.",
             color: ratingColor(rating),
             footer: { text: `For ${handles.join(", ")}` },
           }],
@@ -201,12 +211,13 @@ async function runCommand(env: Env, discord: Discord, cf: Codeforces, interactio
       const problem = /^\d+$/.test(input)
         ? sampleRecentProblems((await catalog.bucket(Number(input))).filter((entry) => !solved.has(entry.id) && !prior.has(entry.id)), 1)[0]
         : await catalog.problem(input);
-      if (!problem) throw new UserError("No eligible problem was found at that rating. Try another rating.");
-      if (solved.has(problem.id)) throw new UserError("Someone has already solved that problem on Codeforces.");
-      if (prior.has(problem.id)) throw new UserError("Someone has already attempted that problem in an ArugoBot challenge.");
+      if (!problem) throw new UserError(`No new problems at ${input}. Try a different rating.`);
+      const who = group.length === 1 ? "You've" : "Someone in your group has";
+      if (solved.has(problem.id)) throw new UserError(`${who} already solved ${problem.id} on Codeforces.`);
+      if (prior.has(problem.id)) throw new UserError(`${who} already tried ${problem.id} in a challenge.`);
       const created = await createChallenge(env.DB, discord, guildId, channelId, userId,
         problem, Number(option(interaction, "minutes")), group);
-      await discord.response(interaction, { content: `Challenge created: ${messageLink(guildId, channelId, created.message_id!)}` });
+      await discord.response(interaction, { content: `[Open challenge](${messageLink(guildId, channelId, created.message_id!)})` });
       return;
     }
     case "rating": {
@@ -221,11 +232,11 @@ async function runCommand(env: Env, discord: Discord, cf: Codeforces, interactio
       const values = events.length ? [events[0]!.old_rating, ...events.map((entry) => entry.new_rating)] : [linked.rating];
       await discord.response(interaction, {
         embeds: [{
-          title: "Rating history",
-          description: `<@${target}> — **${linked.rating}**`,
+          title: "Arugo rating",
+          description: `<@${target}> · **${linked.rating}**`,
           color: ratingColor(linked.rating),
           image: { url: "attachment://rating.png" },
-          footer: { text: count > 200 ? "Most recent 200 results · full history is available with /history" : `${count} rated results` },
+          footer: { text: count > 200 ? "Last 200 results. See /history for older results." : `${count} rated result${count === 1 ? "" : "s"}` },
         }],
       }, await ratingChart(values, Math.max(0, count - events.length)));
       return;
@@ -250,28 +261,28 @@ async function runButton(env: Env, discord: Discord, cf: Codeforces, interaction
     case "virtual": {
       const linked = await user(env.DB, guildId, userId);
       if (!linked || id !== userId || owner !== linked.registration_id) {
-        throw new UserError("Use /virtual-participation to get your own round choices.");
+        throw new UserError("Run /virtual-participation to choose your own round.");
       }
       const round = (await eligibleRounds(env, linked)).find((entry) => entry.contestId === Number(action));
-      if (!round) throw new UserError("That round is no longer eligible. Try /virtual-participation again.");
+      if (!round) throw new UserError("That round is no longer available. Choose another with /virtual-participation.");
       const created = await createVirtualRound(env.DB, discord, interaction.channel_id!, linked, round);
       await discord.response(interaction, {
-        content: `Start your virtual round here: ${messageLink(guildId, created.channel_id, created.message_id!)}`,
+        content: `[Open your round](${messageLink(guildId, created.channel_id, created.message_id!)}) and press **Start round** when you're ready.`,
         embeds: [], components: [],
       });
       return;
     }
     case "keep":
       if (action !== userId) throw new UserError("This confirmation belongs to another user.");
-      await discord.response(interaction, { content: "Your account was kept.", embeds: [], components: [] });
+      await discord.response(interaction, { content: "Your handle is still linked.", embeds: [], components: [] });
       return;
     case "unlink": {
       if (action !== userId || !id) throw new UserError("This confirmation belongs to another user.");
       const deleted = await sql(env.DB, `DELETE FROM users WHERE guild_id = ? AND user_id = ? AND registration_id = ?
         AND NOT EXISTS (SELECT 1 FROM challenge_locks WHERE guild_id = ? AND user_id = ?)`,
       guildId, userId, id, guildId, userId).run();
-      if (!deleted.meta.changes) throw new UserError("Finish your active challenge first, or use /unlink to start a new confirmation.");
-      await discord.response(interaction, { content: "Your handle, rating, and history have been removed from this server.", embeds: [], components: [] });
+      if (!deleted.meta.changes) throw new UserError("Finish any active challenge or round, then run /unlink again.");
+      await discord.response(interaction, { content: "Handle unlinked. Your rating and history on this server were deleted.", embeds: [], components: [] });
       return;
     }
     case "history":
@@ -288,12 +299,12 @@ async function runButton(env: Env, discord: Discord, cf: Codeforces, interaction
         || registration.message_id !== interaction.message?.id) {
         throw new UserError("This verification belongs to another user.");
       }
-      if (!await cooldown(env.DB, `verify:${userId}`, 10_000)) throw new UserError("Please wait a few seconds before checking again.");
+      if (!await cooldown(env.DB, `verify:${userId}`, 10_000)) throw new UserError("Wait 10 seconds between checks.");
       await checkRegistration(env.DB, cf, registration.id);
       await publishRegistration(env.DB, discord, registration.id);
       const updated = (await sql(env.DB, "SELECT * FROM registrations WHERE id = ?", registration.id).first<Registration>())!;
       await discord.followup(interaction, updated.status === "pending"
-        ? "No qualifying submission found yet. ArugoBot will keep checking until verification finishes."
+        ? "No compilation error yet. The bot will check again automatically."
         : updated.detail ?? "Verification finished.");
       return;
     }
@@ -303,7 +314,7 @@ async function runButton(env: Env, discord: Discord, cf: Codeforces, interaction
         throw new UserError("That challenge is unavailable.");
       }
       const player = (await participants(env.DB, current.id)).find((entry) => entry.user_id === userId);
-      if (!player) throw new UserError("Only participants can use these challenge buttons.");
+      if (!player) throw new UserError(current.virtual_round ? "This isn't your round." : "You're not in this challenge.");
       if (action === "ready" || action === "unready") {
         try {
           await setReady(env.DB, current.id, userId, action === "ready", cf);
@@ -316,16 +327,16 @@ async function runButton(env: Env, discord: Discord, cf: Codeforces, interaction
         if (current.status !== "waiting") throw new UserError("This challenge has already started.");
         await cancelWaiting(env.DB, current.id);
       } else if (action === "check") {
-        if (!await cooldown(env.DB, `check:${userId}`, 20_000)) throw new UserError("Please wait before checking again. Automatic checks are still running.");
+        if (!await cooldown(env.DB, `check:${userId}`, 20_000)) throw new UserError("Wait 20 seconds between manual checks.");
         await checkParticipant(env.DB, cf, current.id, userId);
       } else if (action === "finish" && current.virtual_round) {
         await finishVirtualRound(env.DB, current.id, userId);
         await checkParticipant(env.DB, cf, current.id, userId);
       } else if (action === "giveup" || action === "void") {
         if (current.status !== "active" || player.outcome !== "pending") throw new UserError("Your result has already been recorded.");
-        if (action === "giveup" && current.virtual_round) throw new UserError("Use Finish and rate to end your round early.");
-        if (action === "giveup" && Date.now() >= current.ends_at!) throw new UserError("Time is up. Use Check my result to verify your submissions.");
-        if (action === "void" && !player.can_void) throw new UserError("Cancellation without a rating change is available when Codeforces cannot be reached.");
+        if (action === "giveup" && current.virtual_round) throw new UserError("Press **Finish early** to end your round.");
+        if (action === "giveup" && Date.now() >= current.ends_at!) throw new UserError("Time's up. Press **Check my result**.");
+        if (action === "void" && !player.can_void) throw new UserError("You can only cancel without penalty during a Codeforces outage.");
         await resolveParticipant(env.DB, current, player, action === "giveup" ? "gave_up" : "void");
       } else throw new UserError("That challenge action is unavailable.");
       await publishChallenge(env.DB, discord, current.id);
@@ -344,7 +355,7 @@ export async function handleInteraction(env: Env, interaction: Interaction): Pro
     if (!claimed.meta.changes) return;
     if (interaction.type === 2 && !["help", "ping"].includes(interaction.data?.name ?? "")
       && !await cooldown(env.DB, `command:${actor(interaction).id}`, 2_000)) {
-      throw new UserError("Please wait a couple of seconds between commands.");
+      throw new UserError("Wait 2 seconds between commands.");
     }
     const cf = new Codeforces(env.DB);
     if (interaction.type === 2) await runCommand(env, discord, cf, interaction);

@@ -1,7 +1,7 @@
 import { Codeforces, CodeforcesError, submissionProblem } from "./codeforces";
 import { challenge, participants, sql } from "./database";
 import { Discord, DiscordError } from "./discord";
-import { BASE_MINUTES, DURATIONS, ratingChanges, roundRatingChange } from "./rating";
+import { BASE_MINUTES, DURATIONS, formatRatingChange, ratingChanges, roundRatingChange } from "./rating";
 import {
   UserError, errorMessage, escapeMarkdown, problemParts, problemUrl,
   type Challenge, type Message, type Outcome, type Participant, type Problem, type UserRow, type VirtualRound,
@@ -56,11 +56,11 @@ async function createSession(
     ]);
     if (result.slice(1, 1 + users.length).some((entry) => entry.meta.changes !== 1)) {
       await sql(db, "DELETE FROM challenges WHERE id = ?", id).run();
-      throw new UserError("A participant's account or round eligibility changed. Please try again.");
+      throw new UserError("The player list or round has changed. Run the command again.");
     }
   } catch (error) {
     if (/UNIQUE constraint failed: challenge_locks/i.test(errorMessage(error))) {
-      throw new UserError("Someone is already in a challenge in this server. Finish or cancel that challenge first.");
+      throw new UserError("Someone is already in a challenge or virtual round on this server.");
     }
     throw error;
   }
@@ -85,42 +85,51 @@ export function challengeMessage(value: Challenge, players: Participant[]): Mess
   const round = roundOf(value);
   if (round) return virtualMessage(value, players[0]!, round);
   const waiting = value.status === "waiting";
-  const completed = value.status === "complete" || value.status === "cancelled";
+  const cancelled = value.status === "cancelled";
+  const completed = value.status === "complete" || cancelled;
+  const ended = value.status === "active" && Date.now() >= value.ends_at!;
   const labels: Record<Outcome, string> = {
-    pending: waiting ? "not ready" : "working",
-    solved: "solved",
-    failed: "not solved",
-    gave_up: "gave up",
-    void: "no rating change",
+    pending: ended ? "Checking submissions" : "In progress",
+    solved: "Solved",
+    failed: "Not solved",
+    gave_up: "Gave up",
+    void: "No rating change",
   };
   const lines = players.map((player) => {
+    const name = `<@${player.user_id}>`;
+    if (cancelled) return name;
     const [loss, gain] = ratingChanges(player.rating_start, value.problem_rating, value.minutes);
-    if (waiting) return `<@${player.user_id}> — ${player.rating_start} (${loss} / +${gain}) — ${player.ready ? "ready ✓" : "not ready"}`;
-    if (player.outcome === "pending") return `<@${player.user_id}> — ${player.rating_start} — working`;
-    const delta = player.outcome === "solved" ? gain : player.outcome === "void" ? 0 : loss;
-    return `<@${player.user_id}> — ${player.rating_start} → **${player.rating_start + delta}** `
-      + `(${delta >= 0 ? "+" : ""}${delta}) — ${labels[player.outcome]}`;
+    if (waiting) {
+      const ready = players.length === 1 ? "" : player.ready ? " · Ready" : " · Not ready";
+      return `${name} (${player.rating_start})${ready}\n+${gain} for a solve, ${loss} otherwise`;
+    }
+    if (player.outcome === "pending" || player.outcome === "void") {
+      return `${name} (${player.rating_start}) · ${labels[player.outcome]}`;
+    }
+    const delta = player.outcome === "solved" ? gain : loss;
+    return `${name} · ${labels[player.outcome]} · ${formatRatingChange(player.rating_start, player.rating_start + delta)}`;
   });
-  let description: string;
-  if (waiting) description = `Everyone must confirm before <t:${Math.floor(value.confirm_until / 1000)}:R>.`;
-  else if (value.status === "cancelled") description = "This challenge was cancelled. Ratings are unchanged.";
-  else if (value.status === "complete") description = "Challenge results";
-  else if (Date.now() > value.ends_at!) description = "Time is up. Checking final submissions and pending judgements.";
-  else description = `Ends <t:${Math.floor(value.ends_at! / 1000)}:R>. Submission timestamps determine the deadline.`;
-  if (!completed && players.some((player) => player.last_error)) {
-    description += "\nCodeforces checks are delayed; ArugoBot will retry.";
+  let description: string | undefined;
+  if (waiting) {
+    const start = players.length === 1 ? "Press **Ready** to start." : "The timer starts when everyone presses **Ready**.";
+    description = `${start} This invitation expires <t:${Math.floor(value.confirm_until / 1000)}:R>.`;
+  } else if (cancelled) {
+    description = "No rating change.";
+  } else if (!completed) {
+    description = ended ? "Time's up. Checking final submissions." : `Ends <t:${Math.floor(value.ends_at! / 1000)}:R>.`;
+    if (players.some((player) => player.last_error)) description += "\nCouldn't check Codeforces. Retrying in a minute.";
   }
   const message: Message = {
     embeds: [{
-      title: waiting ? "Confirm challenge" : value.status === "complete" ? "Challenge results" : "Codeforces challenge",
+      title: waiting ? "Challenge invitation" : cancelled ? "Challenge cancelled" : completed ? "Challenge results" : "Codeforces challenge",
       description,
       color: waiting ? 0xf59e0b : completed ? 0x64748b : 0x3b82f6,
       fields: [
-        { name: "Problem", value: `[${value.problem_id}. ${escapeMarkdown(value.problem_name)}](${problemUrl(value.problem_id)})` },
-        { name: "Difficulty / duration", value: `${value.problem_rating} / ${value.minutes} minutes` },
-        { name: "Participants", value: lines.join("\n") },
+        { name: "Problem", value: `[${value.problem_id}. ${escapeMarkdown(value.problem_name)}](${problemUrl(value.problem_id)})`
+          + `\nRated ${value.problem_rating} · ${value.minutes} minutes` },
+        { name: players.length === 1 ? "Player" : "Players", value: lines.join("\n") },
       ],
-      footer: { text: "ArugoBot · results update about once per minute" },
+      footer: value.status === "active" ? { text: "On-time submissions count even if Codeforces judges them later." } : undefined,
     }],
     components: [],
   };
@@ -136,9 +145,9 @@ export function challengeMessage(value: Challenge, players: Participant[]): Mess
     message.components = [{
       type: 1, components: [
         { type: 2, style: 1, label: "Check my result", custom_id: `challenge:check:${value.id}` },
-        { type: 2, style: 4, label: "Give up", custom_id: `challenge:giveup:${value.id}`, disabled: Date.now() >= value.ends_at! },
+        { type: 2, style: 4, label: "Give up", custom_id: `challenge:giveup:${value.id}`, disabled: ended },
         ...(players.some((entry) => entry.can_void && entry.outcome === "pending")
-          ? [{ type: 2 as const, style: 2, label: "Cancel without rating", custom_id: `challenge:void:${value.id}` }] : []),
+          ? [{ type: 2 as const, style: 2, label: "Cancel without penalty", custom_id: `challenge:void:${value.id}` }] : []),
       ],
     }];
   }
@@ -147,17 +156,17 @@ export function challengeMessage(value: Challenge, players: Participant[]): Mess
 
 export async function setReady(db: D1Database, id: string, userId: string, ready: boolean, cf = new Codeforces(db)): Promise<void> {
   const current = await challenge(db, id);
-  if (!current || current.status !== "waiting") throw new UserError("This challenge is no longer waiting for confirmation.");
+  if (!current || current.status !== "waiting") throw new UserError("This invitation is no longer open.");
   const round = roundOf(current);
   if (round && current.confirm_until > Date.now()) {
-    if (!ready || userId !== current.creator_id) throw new UserError("Only the owner can start this virtual round.");
+    if (!ready || userId !== current.creator_id) throw new UserError("Only the player who chose this round can start it.");
     const [player] = await participants(db, id);
     // A suggestion may have been left open while the user tried the contest.
     if ((await cf.contestSubmissions(player!.handle, round.contestId)).length) {
       await sql(db, `INSERT OR IGNORE INTO cf_contests(handle, contest_id)
         SELECT handle, ? FROM cf_accounts WHERE handle = ?`, round.contestId, player!.handle).run();
       await cancelWaiting(db, id);
-      throw new UserError("You already have submissions in this contest. Use /virtual-participation for a fresh round.");
+      throw new UserError("You already have submissions in this contest. Use /virtual-participation to choose another.");
     }
   }
   const now = Date.now();

@@ -2,7 +2,7 @@ import { Catalog, sampleRecentProblems } from "./catalog";
 import { Codeforces, ensureFreshAccounts, submissionProblem } from "./codeforces";
 import { sql } from "./database";
 import { messageLink } from "./discord";
-import { ratingColor, roundRatingChange } from "./rating";
+import { formatRatingChange, ratingColor, roundRatingChange } from "./rating";
 import {
   UserError, contestUrl, escapeMarkdown, problemUrl,
   type Challenge, type Env, type Message, type Participant, type UserRow, type VirtualRound,
@@ -95,29 +95,30 @@ export async function recommendRounds(env: Env, cf: Codeforces, player: UserRow)
   const active = await sql(env.DB, `SELECT c.* FROM challenge_locks l JOIN challenges c ON c.id = l.challenge_id
     WHERE l.guild_id = ? AND l.user_id = ?`, player.guild_id, player.user_id).first<Challenge>();
   if (active) {
-    const link = active.message_id ? ` ${messageLink(player.guild_id, active.channel_id, active.message_id)}` : "";
-    return { content: `You already have a challenge or virtual round in this server.${link}` };
+    const kind = active.virtual_round ? "virtual round" : "challenge";
+    const link = active.message_id ? ` [Open ${kind}](${messageLink(player.guild_id, active.channel_id, active.message_id)})` : "";
+    return { content: `You're already in a ${kind} on this server.${link}` };
   }
   await ensureFreshAccounts(env.DB, cf, [player.handle], true);
   const rounds = await eligibleRounds(env, player);
-  if (!rounds.length) throw new UserError("No fresh virtual rounds are available for your handle. Check back after the next catalog refresh.");
+  if (!rounds.length) throw new UserError("No rounds left to try. The list updates daily.");
   const near = rounds.filter((round) => Object.values(round.ratings).some((rating) => Math.abs(rating - player.rating) <= 200));
-  const choices = sampleRecentProblems(near.length >= 3 ? near : rounds, 3);
+  const choices = sampleRecentProblems(near.length >= 3 ? near : rounds, 3)
+    .map((round, index) => ({ round, label: "ABC"[index] }));
   return {
     embeds: [{
-      title: "Virtual participation",
-      description: `Fresh rounds for **${escapeMarkdown(player.handle)}**. Pick one to set up a solo round. `
-        + "The clock only starts when you press **Start round**.",
+      title: "Rounds you haven't tried",
+      description: `Choose a round for **${escapeMarkdown(player.handle)}**. The timer starts when you press **Start round**.`,
       color: ratingColor(player.rating),
-      fields: choices.map((round) => ({
-        name: `${round.contestId}. ${round.name}`,
-        value: `${round.durationSeconds / 60} minutes | ${Object.keys(round.ratings).length} problems`,
+      fields: choices.map(({ round, label }) => ({
+        name: `${label}. ${round.name}`,
+        value: `${Object.keys(round.ratings).length} problems, ${round.durationSeconds / 60} minutes`,
       })),
-      footer: { text: "One Arugo rating change for the whole round. Codeforces rating is unaffected." },
+      footer: { text: "Only your Arugo rating changes." },
     }],
     components: [{
-      type: 1, components: choices.map((round) => ({
-        type: 2, style: 1, label: `Pick ${round.contestId}`,
+      type: 1, components: choices.map(({ round, label }) => ({
+        type: 2, style: 1, label: `Pick ${label}`,
         custom_id: `virtual:${round.contestId}:${player.user_id}:${player.registration_id}`,
       })),
     }],
@@ -142,23 +143,24 @@ export function virtualMessage(value: Challenge, player: Participant, round: Vir
   const solves = solvesOf(player);
   const components: Message["components"] = [];
   const lines = [
-    `**${escapeMarkdown(round.name)}** | ${round.durationSeconds / 60} minutes | ${indices.length} problems`,
-    `<@${player.user_id}> as **${escapeMarkdown(player.handle)}**`,
+    `**${escapeMarkdown(round.name)}**`,
+    `<@${player.user_id}> (${escapeMarkdown(player.handle)})`,
   ];
   if (waiting) {
-    lines.push("", `Press **Start round** before <t:${Math.floor(value.confirm_until / 1000)}:R>.`,
-      "ArugoBot runs the timer. Submit normally on Codeforces, or register there yourself and press Start when its virtual begins.",
-      `Starting rating: **${player.rating_start}**. Each problem counts toward one average Arugo rating change.`);
+    lines.push(`${indices.length} problems, ${round.durationSeconds / 60} minutes`,
+      `Arugo rating: **${player.rating_start}**. Unsolved problems count as losses.`, "",
+      "Practice submissions count. If you also register on Codeforces, start both timers together.",
+      `This invitation expires <t:${Math.floor(value.confirm_until / 1000)}:R>.`);
     components.push({
       type: 1, components: [
         { type: 2, style: 3, label: "Start round", custom_id: `challenge:ready:${value.id}` },
         { type: 2, style: 2, label: "Cancel", custom_id: `challenge:decline:${value.id}` },
-        { type: 2, style: 5, label: "Optional CF registration",
+        { type: 2, style: 5, label: "Register on Codeforces (optional)",
           url: `https://codeforces.com/contestRegistration/${round.contestId}/virtual/true?locale=en` },
       ],
     });
   } else if (value.status === "cancelled") {
-    lines.push("This round was cancelled. Rating unchanged.");
+    lines.push("No rating change.");
   } else {
     lines.push("", `**${Object.keys(solves).length}/${indices.length} solved**`,
       indices.map((index) => {
@@ -166,31 +168,32 @@ export function virtualMessage(value: Challenge, player: Participant, round: Vir
         return Object.hasOwn(solves, index) ? `${link} (${elapsed(solves[index]!)})` : link;
       }).join(" | "));
     if (active) {
-      lines.push(ended ? "Time is up. Checking final submissions and judgements."
-        : `Ends <t:${Math.floor(value.ends_at! / 1000)}:R>. Finish early to rate only submissions made so far.`);
-      if (player.last_error) lines.push("Codeforces checks are delayed; ArugoBot will retry.");
+      lines.push(ended ? "Time's up. Checking final submissions."
+        : `Ends <t:${Math.floor(value.ends_at! / 1000)}:R>. Finishing early still counts toward your rating.`);
+      if (player.last_error) lines.push("Couldn't check Codeforces. Retrying in a minute.");
       components.push({
         type: 1, components: [
           { type: 2, style: 5, label: "Open contest", url: contestUrl(round.contestId) },
           { type: 2, style: 1, label: "Check progress", custom_id: `challenge:check:${value.id}` },
-          { type: 2, style: 4, label: "Finish and rate", custom_id: `challenge:finish:${value.id}`, disabled: ended },
+          { type: 2, style: 4, label: "Finish early", custom_id: `challenge:finish:${value.id}`, disabled: ended },
           ...(player.can_void
-            ? [{ type: 2 as const, style: 2, label: "Cancel without rating", custom_id: `challenge:void:${value.id}` }] : []),
+            ? [{ type: 2 as const, style: 2, label: "Cancel without penalty", custom_id: `challenge:void:${value.id}` }] : []),
         ],
       });
     } else if (player.outcome === "void") {
-      lines.push("The result could not be verified. Rating unchanged.");
+      lines.push("Couldn't verify your submissions. No rating change.");
     } else {
       const delta = roundRatingChange(player.rating_start, round.ratings, solves);
-      lines.push(`Arugo rating: ${player.rating_start} -> **${player.rating_start + delta}** (${delta >= 0 ? "+" : ""}${delta})`);
+      lines.push(`Arugo rating: ${formatRatingChange(player.rating_start, player.rating_start + delta)}`);
     }
   }
   return {
     embeds: [{
-      title: waiting ? "Confirm virtual participation" : active ? "Virtual round" : "Virtual round results",
+      title: waiting ? "Start a virtual round?" : active ? "Virtual round"
+        : value.status === "cancelled" ? "Virtual round cancelled" : "Virtual round results",
       description: lines.join("\n"),
       color: waiting ? 0xf59e0b : active ? 0x3b82f6 : 0x64748b,
-      footer: { text: "ArugoBot | Times are minutes:seconds to first accepted submission" },
+      footer: Object.keys(solves).length ? { text: "Time to first accepted submission (min:sec)" } : undefined,
     }],
     components,
   };

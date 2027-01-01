@@ -23,6 +23,12 @@ export function roundRatingChange(
   return Math.round(changes.reduce((sum, delta) => sum + delta, 0) / changes.length);
 }
 
+export function formatRatingChange(before: number, after: number): string {
+  const delta = after - before;
+  if (delta === 0) return `**${after}** (unchanged)`;
+  return `${before} \u2192 **${after}** (${delta > 0 ? "+" : ""}${delta})`;
+}
+
 export function ratingColor(rating: number): number {
   if (rating < 1200) return 0x808080;
   if (rating < 1400) return 0x008000;
